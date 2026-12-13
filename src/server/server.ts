@@ -55,7 +55,7 @@ import formidable from 'formidable'
 // @ts-ignore
 import musicSdkRaw from '@/modules/utils/musicSdk/index.js'
 const musicSdk = musicSdkRaw as any
-import { initUserApis, unloadUserApis, callUserApiGetMusicUrl, isSourceSupported, getLoadedApis, getLoadedApisCount } from './sources/userApi'
+import { initUserApis, unloadUserApis, callUserApiGetMusicUrl, isSourceSupported, getLoadedApis, getLoadedApisCount, kuwoNmobiFallback } from './sources/userApi'
 import { startVerifyScheduler, runSyncNow, listBackups, startOpenlistMetadata, openlistMetadataStatus, cancelMetadata, retryBackup, deleteOpenlistBackups, registerFileCacheSyncHook, restoreOpenlistData, triggerBackfillUploadDelete, requestEventSync } from '@/server/openlist/openlistBackup'
 import { getOpenlistRecoveryHistory, startOpenlistRestore, listRestoreTasks, cancelRestoreTask, rollbackRestoreTask, deleteRestoreTask } from '@/server/openlist/openlistBackup'
 import { planCacheRename, applyCacheRename } from '@/server/openlist/openlistRenameSync'
@@ -7929,6 +7929,12 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
                   attempts = userApiError.attempts || []
                   // 不抛出错误，继续尝试内置源
                 }
+              } else if (source === 'kw') {
+                // 无自定义源时酷我走官方 nmobi 兜底
+                const fb = await kuwoNmobiFallback(songInfo, quality || '128k')
+                if (!fb) throw new Error('酷我官方兜底解析失败')
+                result = fb
+                attempts = fb.attempts || []
               } else {
                 // isSourceSupported = false: 无任何自定义源支持此平台，立即通知前端
                 const hasAvailableSource = getLoadedApis().some(api =>
