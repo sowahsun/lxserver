@@ -827,7 +827,7 @@ export const probeReturnedMusicUrl = async (
 
 // === 酷我官方 nmobi 直连兜底（不依赖任何自定义音源） ===
 // 无音源或音源全失败时，酷我歌曲走官方移动端接口保底出声。
-async function kuwoNmobiFallback(songInfo: any, quality: string): Promise<{ url: string, type: string, requestedQuality: string, isLossyDowngrade: boolean, sourceName: string, sourceId: string, attempts: any[], hasMoreSources: boolean } | null> {
+export async function kuwoNmobiFallback(songInfo: any, quality: string): Promise<{ url: string, type: string, requestedQuality: string, isLossyDowngrade: boolean, sourceName: string, sourceId: string, attempts: any[], hasMoreSources: boolean } | null> {
     const rid = String(songInfo?.songmid || songInfo?.songId || songInfo?.id || '').replace(/^MUSIC_/, '')
     if (!/^\d+$/.test(rid)) return null
     const wantFlac = quality === 'flac' || quality === 'flac24bit'
