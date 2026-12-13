@@ -824,6 +824,49 @@ export const probeReturnedMusicUrl = async (
     }
 }
 
+
+// === 酷我官方 nmobi 直连兜底（不依赖任何自定义音源） ===
+// 无音源或音源全失败时，酷我歌曲走官方移动端接口保底出声。
+async function kuwoNmobiFallback(songInfo: any, quality: string): Promise<{ url: string, type: string, requestedQuality: string, isLossyDowngrade: boolean, sourceName: string, sourceId: string, attempts: any[], hasMoreSources: boolean } | null> {
+    const rid = String(songInfo?.songmid || songInfo?.songId || songInfo?.id || '').replace(/^MUSIC_/, '')
+    if (!/^\d+$/.test(rid)) return null
+    const wantFlac = quality === 'flac' || quality === 'flac24bit'
+    const chain: Array<[number, string, string]> = wantFlac
+        ? [[2000, 'flac', 'flac'], [320, 'mp3', '320k'], [128, 'mp3', '128k']]
+        : quality === '128k'
+            ? [[128, 'mp3', '128k'], [320, 'mp3', '320k']]
+            : [[320, 'mp3', '320k'], [128, 'mp3', '128k']]
+    for (const [bitrate, format, q] of chain) {
+        try {
+            const url = `https://nmobi.kuwo.cn/mobi.s?f=web&user=0&source=kwplayer_ar_4.4.2.7_B_nuoweida_vh.apk&type=convert_url_with_sign&rid=${rid}&bitrate=${bitrate}&format=${format}`
+            const resp: any = await new Promise((resolve, reject) => {
+                needle.get(url, {
+                    headers: { 'User-Agent': 'Mozilla/5.0 (Linux; Android 10)', Referer: 'https://www.kuwo.cn/' },
+                    response_timeout: 8000,
+                    parse: 'json',
+                }, (err: any, res: any) => err ? reject(err) : resolve(res))
+            })
+            const playUrl = resp?.body?.data?.url
+            if (typeof playUrl === 'string' && /^https?:\/\//.test(playUrl)) {
+                console.log(`[酷我兜底] nmobi 直连成功 rid=${rid} quality=${q}`)
+                return {
+                    url: playUrl,
+                    type: q,
+                    requestedQuality: quality,
+                    isLossyDowngrade: wantFlac && q !== 'flac',
+                    sourceName: '酷我官方兜底',
+                    sourceId: 'kuwo-nmobi-fallback',
+                    attempts: [{ name: '酷我官方兜底', status: 'success', message: `nmobi ${q}` }],
+                    hasMoreSources: false,
+                }
+            }
+        } catch (e: any) {
+            console.warn(`[酷我兜底] nmobi ${q} 失败:`, e?.message || e)
+        }
+    }
+    return null
+}
+
 // 调用自定义源的 getMusicUrl
 export async function callUserApiGetMusicUrl(
     source: string,
@@ -1052,6 +1095,13 @@ export async function callUserApiGetMusicUrl(
         const errMsg = hasExcluded
             ? `支持 ${source} 平台的自定义源均已尝试且无法播放（已尝试 ${excludeApiSources.length} 个音源）`
             : `未找到支持 ${source} 平台的自定义源，请在设置中添加或启用相关源`
+        if (source === 'kw') {
+            const fb = await kuwoNmobiFallback(normalizedSongInfo, quality)
+            if (fb) {
+                if (onProgress) await onProgress(fb.attempts[0])
+                return fb
+            }
+        }
         if (onProgress) await onProgress({ name: '系统', status: 'fail', message: errMsg })
         const err: any = new Error(errMsg)
         err.allSourcesExhausted = true
@@ -1062,7 +1112,18 @@ export async function callUserApiGetMusicUrl(
     // 逻辑分歧：
     // 1. 如果只有一个源支持 -> 重试 3 次
     // 2. 如果有多个源支持 -> 每个源试一次 (轮询)
-    return await selectCandidateMusicUrl(candidates, source, normalizedSongInfo, quality, onProgress)
+    try {
+        return await selectCandidateMusicUrl(candidates, source, normalizedSongInfo, quality, onProgress)
+    } catch (err) {
+        if (source === 'kw') {
+            const fb = await kuwoNmobiFallback(normalizedSongInfo, quality)
+            if (fb) {
+                if (onProgress) await onProgress(fb.attempts[0])
+                return fb
+            }
+        }
+        throw err
+    }
 }
 
 export interface CandidateApiLike {
