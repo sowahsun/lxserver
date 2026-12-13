@@ -827,6 +827,57 @@ export const probeReturnedMusicUrl = async (
 
 // === 酷我官方 nmobi 直连兜底（不依赖任何自定义音源） ===
 // 无音源或音源全失败时，酷我歌曲走官方移动端接口保底出声。
+
+// === 音源评分账本：平台×音源 成功/失败学习，持久化到数据目录 ===
+interface SourceStat { ok: number, fail: number, streak: number, last: number, name: string }
+let _statCache: Record<string, SourceStat> | null = null
+function statPath(): string {
+    const dataPath = process.env.DATA_PATH || path.join(process.cwd(), 'data')
+    return path.join(dataPath, 'source_stat.json')
+}
+function loadStats(): Record<string, SourceStat> {
+    if (_statCache) return _statCache
+    try { _statCache = JSON.parse(fs.readFileSync(statPath(), 'utf-8')) } catch (e) { _statCache = {} }
+    return _statCache!
+}
+function statKey(platform: string, api: any): string {
+    return `${platform}|${api.info.owner || 'open'}|${api.info.id}`
+}
+function decayed(st: SourceStat): SourceStat {
+    const days = Math.max(0, (Date.now() - (st.last || Date.now())) / 86400000)
+    const f = Math.pow(0.98, days)
+    return { ...st, ok: st.ok * f, fail: st.fail * f }
+}
+function scoreOf(platform: string, api: any): number {
+    const st = loadStats()[statKey(platform, api)]
+    if (!st) return 0
+    const d = decayed(st)
+    let score = d.ok * 2 - d.fail - st.streak * 2
+    if (st.streak >= 3 && Date.now() - st.last < 30 * 60 * 1000) score -= 100
+    return score
+}
+function recordStat(platform: string, api: any, success: boolean, weight = 1) {
+    try {
+        const stats = loadStats()
+        const key = statKey(platform, api)
+        const old = stats[key] ? decayed(stats[key]) : { ok: 0, fail: 0, streak: 0, last: Date.now(), name: api.info.name }
+        if (success) { old.ok += weight; old.streak = 0 } else { old.fail += weight; old.streak += 1 }
+        old.last = Date.now()
+        old.name = api.info.name
+        stats[key] = old
+        fs.writeFileSync(statPath(), JSON.stringify(stats, null, 2))
+        console.log(`[评分] ${platform} ${api.info.name} ${success ? '成功' : '失败'} ok=${old.ok.toFixed(1)} fail=${old.fail.toFixed(1)} 连败=${old.streak} score=${scoreOf(platform, api).toFixed(1)}`)
+    } catch (e: any) { console.warn('[评分] 记录失败:', e.message) }
+}
+export function sortCandidatesByScore(candidates: any[], platform: string) {
+    if (candidates.length < 2) return candidates
+    const scored = candidates.map((api, i) => ({ api, i, score: scoreOf(platform, api) }))
+    scored.sort((a, b) => b.score - a.score || a.i - b.i)
+    const order = scored.map(x => `${x.api.info.name}:${x.score.toFixed(1)}`).join(' > ')
+    console.log(`[评分] ${platform} 排序 ${order}`)
+    return scored.map(x => x.api)
+}
+
 export async function kuwoNmobiFallback(songInfo: any, quality: string): Promise<{ url: string, type: string, requestedQuality: string, isLossyDowngrade: boolean, sourceName: string, sourceId: string, attempts: any[], hasMoreSources: boolean } | null> {
     const rid = String(songInfo?.songmid || songInfo?.songId || songInfo?.id || '').replace(/^MUSIC_/, '')
     if (!/^\d+$/.test(rid)) return null
@@ -1074,6 +1125,8 @@ export async function callUserApiGetMusicUrl(
     }
     // =========================================
 
+    candidates = sortCandidatesByScore(candidates, source)
+
     // === 排除已在当前请求中上报失败/失效的自定义源 ===
     if (Array.isArray(excludeApiSources) && excludeApiSources.length > 0) {
         const excludeSet = new Set(excludeApiSources.map(s => String(s).trim().toLowerCase()))
@@ -1168,6 +1221,7 @@ export async function selectCandidateMusicUrl(
                 }
 
                 console.log(`[自定义源] ✓ ${api.info.name} 成功返回链接 (所属: ${api.info.owner})`)
+                recordStat(source, api, true)
                 const att = { name: api.info.name, status: 'success', message: `第 ${i + 1} 次尝试成功` }
                 attempts.push(att)
                 if (onProgress) await onProgress(att)
@@ -1178,6 +1232,7 @@ export async function selectCandidateMusicUrl(
                 const att = { name: api.info.name, status: 'fail', message: `第 ${i + 1} 次尝试失败,音源日志：${error.message}` }
                 attempts.push(att)
                 if (onProgress) await onProgress(att)
+                if (isDeterministicError(String(error?.message || '')) || i === maxRetries - 1) recordStat(source, api, false)
                 if (isDeterministicError(String(error?.message || ''))) break
                 // 如果不是最后一次尝试，等待一小会儿
                 if (i < maxRetries - 1) {
@@ -1218,6 +1273,7 @@ export async function selectCandidateMusicUrl(
                     }
                     const downgradeMsg = probe.reason || `请求 ${quality} 但返回有损音频，继续尝试下一个音源`
                     console.warn(`[自定义源] ⚠ ${api.info.name} ${downgradeMsg}`)
+                    recordStat(source, api, false, 0.5)
                     const att = { name: api.info.name, status: 'fail', message: `音源日志：${downgradeMsg}` }
                     attempts.push(att)
                     if (onProgress) await onProgress(att)
@@ -1225,6 +1281,7 @@ export async function selectCandidateMusicUrl(
                 }
 
                 console.log(`[自定义源] ✓ ${api.info.name} 成功返回链接 (所属: ${api.info.owner})`)
+                recordStat(source, api, true)
                 const att = { name: api.info.name, status: 'success' }
                 attempts.push(att)
                 if (onProgress) await onProgress(att)
@@ -1240,6 +1297,7 @@ export async function selectCandidateMusicUrl(
             } catch (error: any) {
                 console.error(`[自定义源] ${api.info.name} 失败:`, `音源日志：${error.message}`)
                 lastError = error
+                recordStat(source, api, false)
                 const att = { name: api.info.name, status: 'fail', message: `音源日志：${error.message}` }
                 attempts.push(att)
                 if (onProgress) await onProgress(att)
