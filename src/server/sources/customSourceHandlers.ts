@@ -1231,3 +1231,74 @@ export async function handleUpdatePlatforms(req: IncomingMessage, res: ServerRes
         res.end(JSON.stringify({ success: false, error: error.message }))
     }
 }
+
+// 一键同步固定音源：按槽位拉取远程脚本，校验通过才覆盖，内容未变跳过
+export async function handleSyncFixed(req: IncomingMessage, res: ServerResponse) {
+    try {
+        const body = await readBody(req)
+        const { username, slots } = JSON.parse(body)
+        if (!authorizeOwner(req, res, username)) return
+        if (!Array.isArray(slots) || slots.length === 0) throw new Error('Missing slots')
+        const targetOwner = normalizeSourceOwner(username)
+        const sourcesDir = getSourceDir(username)
+        if (!fs.existsSync(sourcesDir)) fs.mkdirSync(sourcesDir, { recursive: true })
+        const metaPath = path.join(sourcesDir, 'sources.json')
+        let sources: any[] = []
+        if (fs.existsSync(metaPath)) {
+            try { sources = JSON.parse(fs.readFileSync(metaPath, 'utf-8')) } catch (e) { }
+        }
+        const results: any[] = []
+        for (const slot of slots) {
+            const id = String(slot.file || '')
+            const url = String(slot.url || '')
+            if (!id.endsWith('.js') || !/^https?:\/\//.test(url)) {
+                results.push({ id, status: 'failed', error: '槽位参数无效' })
+                continue
+            }
+            try {
+                const content = await downloadScript(url)
+                const scriptPath = path.join(sourcesDir, id)
+                const existing = sources.find((x: any) => x.id === id)
+                if (existing && fs.existsSync(scriptPath) && fs.readFileSync(scriptPath, 'utf-8') === content) {
+                    if (!existing.enabled) { existing.enabled = true; await reloadSingleUserApi(targetOwner, id) }
+                    results.push({ id, status: 'unchanged', name: existing.name })
+                    continue
+                }
+                const { metadata, supportedSources, requireUnsafe } = await getScriptInfo(content, false)
+                if (requireUnsafe) throw new Error('脚本需要 VM 模式，已跳过')
+                if (!supportedSources.length) throw new Error('脚本未注册任何音源')
+                fs.writeFileSync(scriptPath, content, 'utf-8')
+                const meta = {
+                    id,
+                    name: metadata.name || id,
+                    version: metadata.version || '1.0.0',
+                    author: metadata.author || '未知',
+                    description: metadata.description || '',
+                    homepage: metadata.homepage || '',
+                    size: Buffer.byteLength(content, 'utf-8'),
+                    supportedSources,
+                    enabled: true,
+                    uploadTime: new Date().toISOString(),
+                    sourceUrl: url,
+                    allowUnsafeVM: false,
+                    requireUnsafe: false
+                }
+                if (existing) Object.assign(existing, meta)
+                else sources.push(meta)
+                clearApiStatus(targetOwner, id)
+                await reloadSingleUserApi(targetOwner, id)
+                results.push({ id, status: existing ? 'updated' : 'added', name: meta.name, supportedSources })
+            } catch (err: any) {
+                results.push({ id, status: 'failed', error: err.message })
+            }
+        }
+        fs.writeFileSync(metaPath, JSON.stringify(sources, null, 2))
+        console.log('[固定音源] 一键同步完成:', results.map(r => `${r.id}:${r.status}`).join(' '))
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ success: true, results }))
+    } catch (err: any) {
+        console.error('[固定音源] 同步失败:', err)
+        res.writeHead(500, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ success: false, error: err.message }))
+    }
+}
