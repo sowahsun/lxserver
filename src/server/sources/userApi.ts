@@ -890,6 +890,21 @@ export function isSlotProtected(owner: string, id: string): boolean {
     const total = ok + fail
     return total >= 20 && ok / total >= 0.3
 }
+// 换源清评分：内容真更新后删该槽位全部平台旧账，新源从零学习；unchanged/保护跳过不调用
+export function clearSlotStats(owner: string, id: string): void {
+    try {
+        const stats = loadStats()
+        let removed = 0
+        for (const key of Object.keys(stats)) {
+            if (key.endsWith(`|${owner}|${id}`)) { delete stats[key]; removed++ }
+        }
+        if (removed) {
+            fs.writeFileSync(statPath(), JSON.stringify(stats, null, 2))
+            console.log(`[评分] 换源清账 ${owner}/${id} 删除${removed}条`)
+        }
+        _statCache = stats
+    } catch (e: any) { console.warn('[评分] 清账失败:', e.message) }
+}
 export function sortCandidatesByScore(candidates: any[], platform: string) {
     if (candidates.length < 2) return candidates
     const scored = candidates.map((api, i) => ({ api, i, score: scoreOf(platform, api) }))
