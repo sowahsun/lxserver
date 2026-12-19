@@ -1,6 +1,6 @@
 import * as fs from 'fs'
 import * as path from 'path'
-import { extractMetadata, loadUserApi, initUserApis, reloadSingleUserApi, unloadSingleUserApi, reorderUserApis, getApiStatus, clearApiStatus, isSlotProtected } from './userApi'
+import { extractMetadata, loadUserApi, initUserApis, reloadSingleUserApi, unloadSingleUserApi, reorderUserApis, getApiStatus, clearApiStatus, isSlotProtected, clearSlotStats } from './userApi'
 import type { IncomingMessage, ServerResponse } from 'http'
 import needle from 'needle'
 import { verifyUserAuth } from '../server'
@@ -1292,6 +1292,7 @@ export async function handleSyncFixed(req: IncomingMessage, res: ServerResponse)
                 if (existing) Object.assign(existing, meta)
                 else sources.push(meta)
                 clearApiStatus(targetOwner, id)
+                if (existing) clearSlotStats(targetOwner, id)
                 await reloadSingleUserApi(targetOwner, id)
                 results.push({ id, status: existing ? 'updated' : 'added', name: meta.name, supportedSources })
             } catch (err: any) {
