@@ -1,6 +1,6 @@
 import * as fs from 'fs'
 import * as path from 'path'
-import { extractMetadata, loadUserApi, initUserApis, reloadSingleUserApi, unloadSingleUserApi, reorderUserApis, getApiStatus, clearApiStatus } from './userApi'
+import { extractMetadata, loadUserApi, initUserApis, reloadSingleUserApi, unloadSingleUserApi, reorderUserApis, getApiStatus, clearApiStatus, isSlotProtected } from './userApi'
 import type { IncomingMessage, ServerResponse } from 'http'
 import needle from 'needle'
 import { verifyUserAuth } from '../server'
@@ -1262,6 +1262,12 @@ export async function handleSyncFixed(req: IncomingMessage, res: ServerResponse)
                 if (existing && fs.existsSync(scriptPath) && fs.readFileSync(scriptPath, 'utf-8') === content) {
                     if (!existing.enabled) { existing.enabled = true; await reloadSingleUserApi(targetOwner, id) }
                     results.push({ id, status: 'unchanged', name: existing.name })
+                    continue
+                }
+                // 定点更新：内容变了但近24h证明好用的槽位保护跳过；差/无评分/样本少正常更新
+                if (existing && fs.existsSync(scriptPath) && isSlotProtected(targetOwner, id)) {
+                    if (!existing.enabled) { existing.enabled = true; await reloadSingleUserApi(targetOwner, id) }
+                    results.push({ id, status: 'skipped_good', name: existing.name })
                     continue
                 }
                 const { metadata, supportedSources, requireUnsafe } = await getScriptInfo(content, false)
