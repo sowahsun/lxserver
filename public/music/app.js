@@ -17233,6 +17233,77 @@ async function fetchCustomSources() {
 }
 
 
+// 一键更新音源：按保存的 sourceUrl 拉最新内容，服务端比对/保护跳过（sync-fixed）
+// 公开源(owner=open)更新回公开目录，个人源更新回本人目录，不串目录
+let _updatingAllSources = false;
+async function updateAllCustomSources(btn, _retried = false) {
+    if (_updatingAllSources) return;
+    _updatingAllSources = true;
+    const btns = document.querySelectorAll('#btn-modal-source-update, #btn-settings-source-update');
+    const origHtml = btn ? btn.innerHTML : '';
+    btns.forEach(b => { b.disabled = true; b.classList.add('opacity-60', 'pointer-events-none'); });
+    if (btn) btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> 更新中...';
+    try {
+        const username = currentListData?.username || 'default';
+        const list = await fetchCustomSources();
+        if (!Array.isArray(list) || list.length === 0) {
+            alert('没有可更新的音源（列表为空或无权限）。');
+            return;
+        }
+        const withUrl = list.filter(s => s && s.id && typeof s.sourceUrl === 'string' && /^https?:\/\//.test(s.sourceUrl));
+        const noUrlCount = list.length - withUrl.length;
+        if (withUrl.length === 0) {
+            alert(`没有带更新链接的音源。\n\n${noUrlCount} 个音源没有保存 sourceUrl（多为本地上传），已跳过。`);
+            return;
+        }
+        // 按 owner 分组：open -> 公开目录，其余 -> 本人目录
+        const groups = {};
+        withUrl.forEach(s => {
+            const owner = (s.owner === 'open' || s.isPublic) ? 'open' : (s.owner || username);
+            if (!groups[owner]) groups[owner] = [];
+            groups[owner].push({ file: s.id, url: s.sourceUrl });
+        });
+
+        const label = { added: '✅ 新增', updated: '✅ 已更新', unchanged: '➖ 未变化', skipped_good: '🛡️ 保护跳过（近24h好用）', failed: '❌ 失败' };
+        const logs = [];
+        let needAdmin = false;
+        for (const [owner, slots] of Object.entries(groups)) {
+            const headers = { 'Content-Type': 'application/json', ...getUserAuthHeaders() };
+            const adminPass = localStorage.getItem('lx_admin_password');
+            if (adminPass) headers['x-frontend-auth'] = adminPass;
+            const res = await fetch('/api/custom-source/sync-fixed', {
+                method: 'POST',
+                headers: headers,
+                body: JSON.stringify({ username: owner, slots })
+            });
+            if (res.status === 403) { needAdmin = true; continue; }
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok || !data.success) throw new Error(data.error || `HTTP ${res.status}`);
+            (data.results || []).forEach(r => {
+                logs.push(`${label[r.status] || r.status} ${r.id}${r.name ? ' ' + r.name : ''}${r.error ? ': ' + r.error : ''}`);
+            });
+        }
+        if (needAdmin && !_retried) {
+            const authorized = await handleAdminAuth('更新公开音源需要管理员权限');
+            if (authorized) {
+                _updatingAllSources = false;
+                return await updateAllCustomSources(btn, true);
+            }
+            logs.push('❌ 公开源未更新：需要管理员权限');
+        }
+        if (noUrlCount > 0) logs.push(`⏭️ 跳过 ${noUrlCount} 个无更新链接的音源`);
+        alert('🎉 音源更新完成！\n\n' + logs.join('\n'));
+        await renderCustomSources();
+    } catch (err) {
+        console.error('[CustomSource] 一键更新失败:', err);
+        alert('❌ 更新失败: ' + err.message);
+    } finally {
+        _updatingAllSources = false;
+        btns.forEach(b => { b.disabled = false; b.classList.remove('opacity-60', 'pointer-events-none'); });
+        if (btn && origHtml) btn.innerHTML = origHtml;
+    }
+}
+
 function updateSourceScopeUI() {
     const username = currentListData?.username || 'default';
     const isPublic = username === 'default';
