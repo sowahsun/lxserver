@@ -829,7 +829,7 @@ export const probeReturnedMusicUrl = async (
 // 无音源或音源全失败时，酷我歌曲走官方移动端接口保底出声。
 
 // === 音源评分账本：平台×音源 成功/失败学习，持久化到数据目录 ===
-interface SourceStat { ok: number, fail: number, streak: number, last: number, name: string }
+interface SourceStat { ok: number, fail: number, streak: number, last: number, name: string, recent?: Record<string, { ok: number, fail: number }> }
 let _statCache: Record<string, SourceStat> | null = null
 function statPath(): string {
     const dataPath = process.env.DATA_PATH || path.join(process.cwd(), 'data')
@@ -862,12 +862,33 @@ function recordStat(platform: string, api: any, success: boolean, weight = 1) {
         const key = statKey(platform, api)
         const old = stats[key] ? decayed(stats[key]) : { ok: 0, fail: 0, streak: 0, last: Date.now(), name: api.info.name }
         if (success) { old.ok += weight; old.streak = 0 } else { old.fail += weight; old.streak += 1 }
+        // 近24小时小时桶：定点更新保护判定只看最近表现，不等累计分慢慢降
+        const hour = Math.floor(Date.now() / 3600000)
+        if (!old.recent) old.recent = {}
+        for (const h of Object.keys(old.recent)) { if (Number(h) < hour - 23) delete old.recent[h] }
+        const bucket = old.recent[String(hour)] || { ok: 0, fail: 0 }
+        if (success) bucket.ok += weight; else bucket.fail += weight
+        old.recent[String(hour)] = bucket
         old.last = Date.now()
         old.name = api.info.name
         stats[key] = old
         fs.writeFileSync(statPath(), JSON.stringify(stats, null, 2))
         console.log(`[评分] ${platform} ${api.info.name} ${success ? '成功' : '失败'} ok=${old.ok.toFixed(1)} fail=${old.fail.toFixed(1)} 连败=${old.streak} score=${scoreOf(platform, api).toFixed(1)}`)
     } catch (e: any) { console.warn('[评分] 记录失败:', e.message) }
+}
+// 定点更新保护：近24h样本>=20且成功率>=30%才算证明好用，跳过更新；无评分/样本少不保护（正常更新）
+export function isSlotProtected(owner: string, id: string): boolean {
+    const hour = Math.floor(Date.now() / 3600000)
+    let ok = 0, fail = 0
+    for (const [key, st] of Object.entries(loadStats())) {
+        if (!key.endsWith(`|${owner}|${id}`) || !st.recent) continue
+        for (const [h, b] of Object.entries(st.recent)) {
+            if (Number(h) < hour - 23) continue
+            ok += b.ok || 0; fail += b.fail || 0
+        }
+    }
+    const total = ok + fail
+    return total >= 20 && ok / total >= 0.3
 }
 export function sortCandidatesByScore(candidates: any[], platform: string) {
     if (candidates.length < 2) return candidates
