@@ -860,7 +860,7 @@ function recordStat(platform: string, api: any, success: boolean, weight = 1) {
     try {
         const stats = loadStats()
         const key = statKey(platform, api)
-        const old = stats[key] ? decayed(stats[key]) : { ok: 0, fail: 0, streak: 0, last: Date.now(), name: api.info.name }
+        const old: SourceStat = stats[key] ? decayed(stats[key]) : { ok: 0, fail: 0, streak: 0, last: Date.now(), name: api.info.name }
         if (success) { old.ok += weight; old.streak = 0 } else { old.fail += weight; old.streak += 1 }
         // 近24小时小时桶：定点更新保护判定只看最近表现，不等累计分慢慢降
         const hour = Math.floor(Date.now() / 3600000)
